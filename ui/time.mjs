@@ -1,11 +1,21 @@
 import { currentLanguage, tr } from './i18n.mjs';
 
+const dateFormats = new Map();
+export function dateFormatter(locale, zone, options) {
+  const key = JSON.stringify([locale, zone, options]);
+  if (!dateFormats.has(key)) {
+    if (dateFormats.size >= 32) dateFormats.delete(dateFormats.keys().next().value);
+    dateFormats.set(key, new Intl.DateTimeFormat(locale, { timeZone: zone, ...options }));
+  }
+  return dateFormats.get(key);
+}
+
 export function formatDuration(value) {
   const seconds = Math.max(0, Math.ceil(Number(value || 0) / 1000));
   return [Math.floor(seconds / 3600), Math.floor(seconds % 3600 / 60), seconds % 60].map(v => String(v).padStart(2, '0')).join(':');
 }
 export function toLocalInput(value, zone, seconds = false) {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', ...(seconds?{second:'2-digit'}:{}), hourCycle: 'h23' }).formatToParts(new Date(value));
+  const parts = dateFormatter('en-CA', zone, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', ...(seconds?{second:'2-digit'}:{}), hourCycle: 'h23' }).formatToParts(new Date(value));
   const p = Object.fromEntries(parts.map(v => [v.type, v.value]));
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}${seconds?':'+p.second:''}`;
 }
@@ -28,7 +38,7 @@ export function parseLocalInput(value, zone) {
 }
 export function formatDate(value, zone, short = false, seconds=false) {
   if (!Number.isFinite(value)) return tr('不限时间');
-  return new Intl.DateTimeFormat(currentLanguage()==='en'?'en-US':'zh-CN', { timeZone: zone, ...(short ? {} : { year:'numeric', month: 'long', day: 'numeric' }), hour: '2-digit', minute: '2-digit', ...(seconds?{second:'2-digit'}:{}), hourCycle: 'h23' }).format(value);
+  return dateFormatter(currentLanguage()==='en'?'en-US':'zh-CN', zone, { ...(short ? {} : { year:'numeric', month: 'long', day: 'numeric' }), hour: '2-digit', minute: '2-digit', ...(seconds?{second:'2-digit'}:{}), hourCycle: 'h23' }).format(value);
 }
 export function quotaWindowLabel(bucket) {
   const minutes=bucket?.windowDurationMins;
@@ -72,12 +82,16 @@ export function taskStatusLabel(task,now=Date.now()){
   return tr(({scheduled:'待发送',watching:'看守中',running:'运行中',waiting_quota:'等待额度',waiting_network:'等待连接',waiting_user:'等待选择',needs_attention:'需要处理',queued:'等待确认',paused:'已暂停',expired:'已到期'}[task.state]||task.state));
 }
 export function upcoming(tasks, now = Date.now()) {
-  return tasks.filter(t => isEnabledTask(t)&&t.state!=='needs_attention').map(task => {
+  let next = null;
+  for (const task of tasks) {
+    if (!isEnabledTask(task) || task.state === 'needs_attention') continue;
     let due=null,phase=task.state==='queued'?'confirmation':task.state==='running'?'running':task.state==='waiting_user'?'user':'watch';
     if(task.scheduledAt>now||task.state==='scheduled'){due=task.scheduledAt;phase='start';}
     else if(task.state==='waiting_quota'){due=task.nextAttemptAt??task.lastObservation?.quota?.resetAt;phase='quota';}
     else if(task.state==='waiting_network'){due=task.nextAttemptAt;phase='retry';}
-    return { task, phase, due: Number.isFinite(due) ? due : null };
-  }).sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity))[0] ?? null;
+    if (!Number.isFinite(due)) due = null;
+    if (!next || (due ?? Infinity) < (next.due ?? Infinity)) next = { task, phase, due };
+  }
+  return next;
 }
 

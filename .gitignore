@@ -1,4 +1,11 @@
 node_modules/
+.npm-cache/
 dist/
 artifacts/
+.runtime/
 *.log
+progress.md
+findings.md
+task_plan.md
+scripts/install-local.ps1
+scripts/queue-protocol-probe.mjs

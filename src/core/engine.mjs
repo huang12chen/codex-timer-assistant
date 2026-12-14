@@ -88,7 +88,9 @@ export class TaskEngine {
       this._ready = (async () => {
         await this.store.init();
         const now = this.clock.now();
-        for (const task of this.store.snapshot().tasks) {
+        for (const id of this.store.taskIds()) {
+          const task = this.store.readTask(id);
+          if (!task) continue;
           if (task.intents.some((intent) => intent.status === 'pending' || intent.status === 'queued')) {
             await this.store._editTask(task.id, (current) => ({
               ...current, state: 'needs_attention', reason: '上次退出时操作尚未确认，请核实聊天后处理，助手不会重发',
@@ -122,7 +124,7 @@ export class TaskEngine {
         this._lastError = { at: this.clock.now(), message: errorText(error) };
         this.stop();
       });
-    }, this.intervalMs ?? this.store.snapshot().settings.pollIntervalMs);
+    }, this.intervalMs ?? this.store.setting('pollIntervalMs'));
     this._timer?.unref?.();
     return this.snapshot();
   }
@@ -135,7 +137,11 @@ export class TaskEngine {
   }
 
   snapshot() {
-    return { ...this.store.snapshot(), engine: { running: this._running, ticking: this._tickPromise !== null, lastError: clone(this._lastError) } };
+    return { ...this.store.snapshot(), engine: this.status() };
+  }
+
+  status() {
+    return { running: this._running, ticking: this._tickPromise !== null, lastError: clone(this._lastError) };
   }
 
   tick() {
@@ -144,11 +150,11 @@ export class TaskEngine {
     this._tickPromise = (async () => {
       try {
         await this._ensure();
-        if (!this.store.snapshot().settings.pausedAll) {
+        if (!this.store.setting('pausedAll')) {
           const claimed = new Set();
-          for (const task of this.store.snapshot().tasks) {
-            if (epoch !== this._epoch || this.store.snapshot().settings.pausedAll) break;
-            await this._process(task.id, claimed, epoch);
+          for (const id of this.store.taskIds()) {
+            if (epoch !== this._epoch || this.store.setting('pausedAll')) break;
+            await this._process(id, claimed, epoch);
           }
         }
         this._lastError = null;
@@ -166,23 +172,29 @@ export class TaskEngine {
   async recheckQuota() {
     const epoch = this._epoch;
     await this._ensure();
-    if (epoch !== this._epoch || this.store.snapshot().settings.pausedAll) return this.snapshot();
-    for (const task of this.store.snapshot().tasks) {
-      if (epoch !== this._epoch || this.store.snapshot().settings.pausedAll) return this.snapshot();
-      if (!task.enabled || task.state !== 'waiting_quota') continue;
-      await this.store._editTask(task.id, current => {
-        if (epoch !== this._epoch || !current.enabled || current.state !== 'waiting_quota' || this.store.snapshot().settings.pausedAll ||
-            current.scheduledAt > this.clock.now() || current.intents.some(intent => UNRESOLVED.has(intent.status))) return current;
-        return { ...current, nextAttemptAt: this.clock.now() };
-      });
+    if (epoch !== this._epoch || this.store.setting('pausedAll')) return this.snapshot();
+    for (const id of this.store.taskIds()) {
+      if (epoch !== this._epoch || this.store.setting('pausedAll')) return this.snapshot();
+      const task = this.store.readTask(id);
+      if (!task?.enabled || task.state !== 'waiting_quota') continue;
+      try {
+        await this.store._editTask(id, current => {
+          if (epoch !== this._epoch || !current.enabled || current.state !== 'waiting_quota' || this.store.setting('pausedAll') ||
+              current.scheduledAt > this.clock.now() || current.intents.some(intent => UNRESOLVED.has(intent.status))) return current;
+          return { ...current, nextAttemptAt: this.clock.now() };
+        });
+      } catch (error) {
+        if (error.code !== 'TASK_NOT_FOUND') throw error;
+        // A deletion may already be ahead of this recheck in the store queue.
+      }
     }
-    if (epoch !== this._epoch || this.store.snapshot().settings.pausedAll) return this.snapshot();
+    if (epoch !== this._epoch || this.store.setting('pausedAll')) return this.snapshot();
     return this.tick();
   }
 
   async createTask(input) {
     await this._ensure();
-    const task = newTask(input, this.clock.now(), this.store.snapshot().settings);
+    const task = newTask(input, this.clock.now(), this.store.readSettings());
     await this.store.putTask(task);
     await this._log(task.id, 'info', 'task_created', task.enabled ? '任务已启用' : '任务已保存，尚未启用');
     return this._task(task.id);
@@ -304,7 +316,7 @@ export class TaskEngine {
   }
 
   _task(id) {
-    const task = this.store.snapshot().tasks.find((item) => item.id === id);
+    const task = this.store.readTask(id);
     if (!task) throw new ValidationError('任务不存在', 'TASK_NOT_FOUND');
     return task;
   }
@@ -386,14 +398,14 @@ export class TaskEngine {
     let raw;
     try { raw = await this.adapter.observe(clone(target), { task: clone(task) }); }
     catch (error) {
-      if (this._editing.has(id) || this._deleting.has(id) || this._pausing.has(id) || !this.store.snapshot().tasks.some((item) => item.id === id)) return;
+      if (this._editing.has(id) || this._deleting.has(id) || this._pausing.has(id) || !this.store.readTask(id)) return;
       if (['UNSUPPORTED', 'PERMISSION_DENIED', 'INVALID_TARGET'].includes(error.code)) await this._state(id, 'needs_attention', errorText(error));
       else await this._network(id, errorText(error));
       return;
     }
     if (this._editing.has(id) || this._deleting.has(id) || this._pausing.has(id)) return;
-    task = this.store.snapshot().tasks.find((item) => item.id === id);
-    if (!task || epoch !== this._epoch || !task.enabled || this.store.snapshot().settings.pausedAll || JSON.stringify(target) !== JSON.stringify(task.target)) return;
+    task = this.store.readTask(id);
+    if (!task || epoch !== this._epoch || !task.enabled || this.store.setting('pausedAll') || JSON.stringify(target) !== JSON.stringify(task.target)) return;
     if (task.scheduledAt > this.clock.now() || (this._scheduleRequests.get(id)?.value ?? 0) > this.clock.now()) return;
     if (task.cutoffAt !== null && task.cutoffAt <= this.clock.now()) {
       await this._state(id, 'expired', '截止时间已到，助手已停止干预');
@@ -410,12 +422,12 @@ export class TaskEngine {
         intent.id === queuedId && intent.status === 'queued' && intent.threadId === observation.threadId
           ? { ...intent, status: 'confirmed', confirmedByObservation: true, finishedAt: this.clock.now() } : intent) }));
       if (!task.intents.some(intent => intent.id === queuedId && intent.status === 'confirmed' && intent.threadId === observation.threadId)) return;
-      if (epoch !== this._epoch || !task.enabled || TERMINAL.has(task.state) || this.store.snapshot().settings.pausedAll ||
+      if (epoch !== this._epoch || !task.enabled || TERMINAL.has(task.state) || this.store.setting('pausedAll') ||
           this._editing.has(id) || this._deleting.has(id) || this._pausing.has(id) || JSON.stringify(target) !== JSON.stringify(task.target) ||
           task.scheduledAt > this.clock.now() || (this._scheduleRequests.get(id)?.value ?? 0) > this.clock.now()) return;
       if (task.kind === 'once' && queued.type === 'send_message') {
         await this._state(id, 'completed', '目标聊天已收到对应的定时消息', { lastObservation: observation, nextAttemptAt: null, networkAttempts: 0 }, current =>
-          epoch === this._epoch && !this.store.snapshot().settings.pausedAll && !this._editing.has(id) && !this._deleting.has(id) && !this._pausing.has(id) &&
+          epoch === this._epoch && !this.store.setting('pausedAll') && !this._editing.has(id) && !this._deleting.has(id) && !this._pausing.has(id) &&
           JSON.stringify(target) === JSON.stringify(current.target) && current.scheduledAt <= this.clock.now() && (this._scheduleRequests.get(id)?.value ?? 0) <= this.clock.now());
         return;
       }
@@ -474,7 +486,7 @@ export class TaskEngine {
         await this._state(id, 'needs_attention', question?.kind === 'permission' ? '聊天请求权限审批，请本人核实并处理' : '等待回复的问题无法可靠分类，请本人处理', common);
         return;
       }
-      if (!task.autoAnswerOrdinary || !this.store.snapshot().settings.autoAnswerOrdinary) {
+      if (!task.autoAnswerOrdinary || !this.store.setting('autoAnswerOrdinary')) {
         await this._state(id, 'waiting_user', '普通问题自动回复已关闭，等待本人回复', common);
         return;
       }
@@ -499,7 +511,8 @@ export class TaskEngine {
       return;
     }
     const key = targetKey(observation.threadId);
-    const otherUnresolved = this.store.snapshot().tasks.some((other) => other.id !== id && other.intents.some((intent) => intent.threadId === observation.threadId && UNRESOLVED.has(intent.status)));
+    const otherUnresolved = this.store.taskIds().some(otherId => otherId !== id &&
+      this.store.readTask(otherId).intents.some(intent => intent.threadId === observation.threadId && UNRESOLVED.has(intent.status)));
     if (claimed.has(key) || otherUnresolved) {
       await this._state(id, 'queued', '同一聊天有另一项操作等待确认，当前任务尚未发送', common);
       return;
@@ -508,7 +521,7 @@ export class TaskEngine {
   }
 
   async _perform(id, fields, observation, target, common, claimed, epoch) {
-    if (epoch !== this._epoch || this.store.snapshot().settings.pausedAll || this._editing.has(id) || this._pausing.has(id) || this._deleting.has(id)) return;
+    if (epoch !== this._epoch || this.store.setting('pausedAll') || this._editing.has(id) || this._pausing.has(id) || this._deleting.has(id)) return;
     const intendedAt = this.clock.now();
     const imageTask=this._task(id),attachmentSource=normalizeAttachments(imageTask.attachments);
     const submittedImages=new Set(imageTask.kind==='watch'?imageTask.intents
@@ -535,7 +548,7 @@ export class TaskEngine {
     if (!saved.intents.some((intent) => intent.id === action.id)) return;
     const current = this._task(id);
     if (epoch !== this._epoch || this._editing.has(id) || this._pausing.has(id) || this._deleting.has(id) || !current.enabled || current.scheduledAt > this.clock.now() || (this._scheduleRequests.get(id)?.value ?? 0) > this.clock.now() ||
-        this.store.snapshot().settings.pausedAll || (current.cutoffAt !== null && current.cutoffAt <= this.clock.now())) {
+        this.store.setting('pausedAll') || (current.cutoffAt !== null && current.cutoffAt <= this.clock.now())) {
       await this.store._editTask(id, (task) => {
         const expired = task.enabled && task.cutoffAt !== null && task.cutoffAt <= this.clock.now();
         return {
@@ -600,7 +613,7 @@ export class TaskEngine {
       if (task.cutoffAt !== null && task.cutoffAt <= now) {
         return { ...next, state: 'expired', enabled: false, nextAttemptAt: null, reason: '截止时间已到；执行前已确认没有写入，助手已停止干预' };
       }
-      const interval = this.intervalMs ?? this.store.snapshot().settings.pollIntervalMs;
+      const interval = this.intervalMs ?? this.store.setting('pollIntervalMs');
       if (result.retryState === 'needs_attention') return { ...next, state: 'needs_attention', reason, nextAttemptAt: null };
       if (epoch !== this._epoch) {
         return { ...next, state: task.kind === 'once' ? 'scheduled' : 'watching', reason: `助手已停止；${reason}`, nextAttemptAt: now + interval };

@@ -5,7 +5,7 @@ const http=require('node:http'),fs=require('node:fs/promises'),path=require('nod
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 (async()=>{
   const root=path.resolve(__dirname,'..'),out=path.join(root,'artifacts','headless');await fs.mkdir(out,{recursive:true});
-  const allowed=new Set(['index.html','app.js','style.css','ron-theme.css','orb.html','orb.js','orb.css','orb-interaction.mjs','time.mjs','i18n.mjs','icons.mjs','liquid.mjs','liquid-optics.mjs','liquid-rim.mjs']);
+  const allowed=new Set(['index.html','app.js','style.css','ron-theme.css','orb.html','orb.js','orb.css','orb-interaction.mjs','time.mjs','i18n.mjs','icons.mjs','liquid.mjs','liquid-rim.mjs']);
   const server=http.createServer(async(req,res)=>{const file=new URL(req.url,'http://localhost').pathname.slice(1)||'index.html';if(!allowed.has(file)){res.writeHead(404);res.end();return;}try{const bytes=await fs.readFile(path.join(root,'ui',file));res.setHeader('Content-Type',file.endsWith('.css')?'text/css':file.endsWith('.html')?'text/html':'text/javascript');res.end(bytes);}catch{res.writeHead(500);res.end();}});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
   try{

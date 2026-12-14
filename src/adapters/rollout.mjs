@@ -98,14 +98,15 @@ function networkFailure(payload) {
 
 export function parseRollout(records, { threadId, expectDoneMarker = false } = {}) {
   let state = { threadId, status: 'unknown', reason: '仅能读取持久记录，尚无明确的回合状态证据', goalCompleted: false };
-  let running = false, question = null, blocker = null, latestFinal = '', goalConfirmed = false, networkRecovery=null, manuallyStopped=false;
+  let running = false, blocker = null, latestFinal = '', goalConfirmed = false, networkRecovery=null, manuallyStopped=false;
+  const pendingQuestions = new Map();
   const goalCalls = new Map();
   for (const record of records) {
     if (!record || typeof record !== 'object') continue;
     const p = record.payload || {};
     if (record.type === 'turn_context' && typeof p.turn_id === 'string' && p.turn_id) {
       if (state.lastTurnId && state.lastTurnId !== p.turn_id) {
-        running = false; question = null; blocker = null; latestFinal = ''; goalConfirmed = false; networkRecovery=null; manuallyStopped=false;
+        running = false; pendingQuestions.clear(); blocker = null; latestFinal = ''; goalConfirmed = false; networkRecovery=null; manuallyStopped=false;
         state = { threadId, status: 'unknown', reason: '记录出现新的回合上下文，尚无该回合的明确终止证据', goalCompleted: false };
       }
       state.lastTurnId = clean(p.turn_id, 300);
@@ -114,7 +115,7 @@ export function parseRollout(records, { threadId, expectDoneMarker = false } = {
       const eventTurnId=clean(p.turn_id||p.turnId,300);
       if(eventTurnId&&state.lastTurnId&&eventTurnId!==state.lastTurnId&&['task_complete','turn_complete','turn_aborted','task_aborted','turn_failed','error'].includes(type))continue;
       if (type === 'task_started' || type === 'turn_started') {
-        running = true; question = null; blocker = null; latestFinal = ''; goalConfirmed = false; networkRecovery=null; manuallyStopped=false;
+        running = true; pendingQuestions.clear(); blocker = null; latestFinal = ''; goalConfirmed = false; networkRecovery=null; manuallyStopped=false;
         state = { threadId, status: 'active', reason: '持久记录明确显示目标回合仍在运行', goalCompleted: false, ...(p.turn_id || p.turnId ? { lastTurnId: clean(p.turn_id || p.turnId, 300) } : {}) };
       } else if (type === 'error' || type === 'turn_failed' || ((type === 'task_complete' || type === 'turn_complete') && p.error != null)) {
         if(manuallyStopped)continue;
@@ -144,18 +145,27 @@ export function parseRollout(records, { threadId, expectDoneMarker = false } = {
         const text = typeof p.last_agent_message === 'string' ? p.last_agent_message : latestFinal;
         state.goalCompleted = !blocker && (goalConfirmed || (expectDoneMarker && finalLine(text)));
       } else if (type === 'turn_aborted' || type === 'task_aborted') {
-        running = false; question = null; blocker = 'needs_attention'; networkRecovery=null; manuallyStopped=true;
+        running = false; pendingQuestions.clear(); blocker = 'needs_attention'; networkRecovery=null; manuallyStopped=true;
         state.status = 'needs_attention'; state.reason = '目标回合已被停止，助手不会替本人重新启动'; state.goalCompleted = false;
         if (p.turn_id || p.turnId) state.lastTurnId = clean(p.turn_id || p.turnId, 300);
       } else if (/approval_request|request_approval/u.test(type || '')) {
-        question = { id: clean(p.call_id || p.id || `${state.lastTurnId || 'unknown'}:approval`, 300), kind: 'permission', text: '目标聊天正在请求权限审批，请本人处理' };
+        const id = clean(p.call_id || p.id || `${state.lastTurnId || 'unknown'}:approval`, 300);
+        pendingQuestions.set(id, { id, kind:'permission', text:'目标聊天正在请求权限审批，请本人处理' });
       }
     } else if (record.type === 'response_item') {
       if (p.type === 'function_call') {
-        if (toolName(p.name) === 'request_user_input') question = classifyQuestion(json(p.arguments), p.call_id);
+        if (toolName(p.name) === 'request_user_input') {
+          const question = classifyQuestion(json(p.arguments), p.call_id);
+          if (pendingQuestions.get(question.id)?.kind !== 'permission') {
+            pendingQuestions.set(question.id, question);
+          }
+        }
         if (toolName(p.name) === 'update_goal' && json(p.arguments)?.status === 'complete') goalCalls.set(p.call_id, true);
       } else if (p.type === 'function_call_output') {
-        if (question?.id && p.call_id === question.id) { question = null; if (running && !blocker) { state.status = 'active'; state.reason = '问题已得到回复，目标回合仍在运行'; } }
+        if (p.call_id && pendingQuestions.delete(p.call_id) && !pendingQuestions.size && running && !blocker) {
+          state.status = 'active';
+          state.reason = '问题已得到回复，目标回合仍在运行';
+        }
         if (goalCalls.has(p.call_id)) {
           const output = json(p.output);
           if (output?.goal?.status === 'complete' && output?.isError !== true && output?.error === undefined) goalConfirmed = true;
@@ -163,6 +173,9 @@ export function parseRollout(records, { threadId, expectDoneMarker = false } = {
       } else if (p.type === 'message' && p.role === 'assistant' && p.phase === 'final_answer') latestFinal = textContent(p);
     }
   }
+  const questions = [...pendingQuestions.values()];
+  const question = questions.find(item => item.kind === 'permission')
+    ?? questions.find(item => item.kind === 'unknown') ?? questions.at(-1);
   if (question) { state.question = question; state.status = 'waiting_user'; state.reason = question.kind === 'ordinary' ? '目标聊天存在尚未解决的普通选择题' : question.kind === 'permission' ? '目标聊天请求权限审批，请本人处理' : '目标聊天存在无法可靠分类的问题，请本人处理'; state.goalCompleted = false; }
   if(state.status==='waiting_network'&&networkRecovery)state.networkRecovery=networkRecovery;
   return state;

@@ -8,7 +8,7 @@ The screenshot uses sample data. This is an independent third-party application,
 
 ## Download
 
-Install and sign in to the Codex desktop app. Download the Windows x64 archive from [Releases](https://github.com/huang12chen/codex-timer-assistant/releases), extract it, and run the application. Under **Settings**, check the connection and time zone; if Codex is not detected, select the local `codex.exe` in connection details.
+Install and sign in to the Codex desktop app. Download the Windows x64 archive from [Releases](https://github.com/huang12chen/codex-timer-assistant/releases), extract all files once, and run `Codex定时助手.exe` from that folder. Under **Settings**, check the connection and time zone. If Codex is missing, select the local `codex.exe` in connection details.
 
 ## How to use
 

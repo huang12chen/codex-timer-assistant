@@ -73,6 +73,8 @@ export class TaskStore {
     this.backupPath = `${this.path}.bak`;
     this._initialLogLimit = logLimit;
     this._document = null;
+    this._tasksById = new Map();
+    this._revision = 0;
     this._initializing = null;
     this._tail = Promise.resolve();
     this._hasFile = false;
@@ -107,18 +109,34 @@ export class TaskStore {
       }
       const document = { version: 1, tasks: [], logs: [], settings: { ...DEFAULT_SETTINGS, logLimit: this._initialLogLimit } };
       await this._write(document);
-      this._document = document;
+      this._commit(document);
       return this.snapshot();
     }
-    try { this._document = validateDocument(JSON.parse(raw)); }
+    try { this._commit(validateDocument(JSON.parse(raw))); }
     catch (error) { throw new StoreCorruptionError(`本地任务数据损坏，原文件已保留：${this.path}`, { cause: error }); }
     this._hasFile = true;
     return this.snapshot();
   }
 
   snapshot() {
+    return clone(this._read());
+  }
+
+  get revision() { return this._revision; }
+  readSettings() { return clone(this._read().settings); }
+  setting(name) { return this._read().settings[name]; }
+  taskIds() { this._read(); return [...this._tasksById.keys()]; }
+  readTask(id) { this._read(); return clone(this._tasksById.get(id)); }
+
+  _read() {
     if (!this._document) throw new ValidationError('任务存储尚未初始化', 'STORE_NOT_READY');
-    return clone(this._document);
+    return this._document;
+  }
+
+  _commit(document) {
+    this._document = document;
+    this._tasksById = new Map(document.tasks.map(task => [task.id, task]));
+    this._revision++;
   }
 
   async _write(document) {
@@ -171,7 +189,7 @@ export class TaskStore {
       const result = change(next);
       validateDocument(next);
       await this._write(next);
-      this._document = next;
+      this._commit(next);
       return clone(result);
     });
     // The caller receives operation's rejection; catching only the queue tail lets

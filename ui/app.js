@@ -1,4 +1,4 @@
-import { formatDate, formatDuration, formatQuotaCountdown, quotaWindowLabel, toLocalInput, parseLocalInput, upcoming, isQuotaFresh, quotaResetInfo, quotaScheduleAt, isEnabledTask, taskStatusLabel } from './time.mjs';
+import { dateFormatter, formatDate, formatDuration, formatQuotaCountdown, quotaWindowLabel, toLocalInput, parseLocalInput, upcoming, isQuotaFresh, quotaResetInfo, quotaScheduleAt, isEnabledTask, taskStatusLabel } from './time.mjs';
 import { tr, systemMessage, setLanguage, resolveLanguage, currentLanguage, captureStaticTranslations } from './i18n.mjs';
 import { icon, hydrateIcons } from './icons.mjs';
 import { initializeLiquidGlass } from './liquid.mjs';
@@ -7,12 +7,14 @@ hydrateIcons();
 const disposeGlass=initializeLiquidGlass('.sidebar,.connection-strip,.next-card,.tasks-panel,.history-panel,.settings-card,#task-dialog',{nativeSelector:'.brand,.sidebar nav,.window-buttons,.page-heading,.connection-summary,.quota-summary,.section-toolbar,.task-card,.empty-copy,.settings-card,.history-panel,.next-card,dialog'});
 window.addEventListener('pagehide',disposeGlass,{once:true});
 const $ = id => document.getElementById(id);
+const formatAt = (value, options) => dateFormatter(currentLanguage(), zone(), options).format(value);
 const call = (method, payload = null) => window.timer.invoke(method, payload);
 const DEFAULT_REPLY = '根据本聊天已经确认的目标、约束和验收标准，自行比较并选择最合适的方案，简要记录理由后继续执行。普通实现选择无需再次询问我；完成约定目标后停止。';
 let snapshot = { tasks:[], logs:[], settings:{}, connection:{} }, filter='all', view='tasks', editing=null, kind='once', chosenThread=null, threads=[], toastTimer, searchTimer, lastMenuError=null;
 let quotaSelection=null,cutoffSelection=null,editorZone=null,cutoffEdited=false,pendingConfirmation=null;
 let logFilter='all',visibleLogCount=20,clearingLogs=false,logRenderKey=null;
 let editorSession=0,editorImages=[],draftImageIds=new Set(),importingImages=false,savingTask=false;
+let tasksById = new Map(), tickTimer, renderedQuotaFresh;
 const IMAGE_LIMITS={count:8,each:10*1024*1024,total:32*1024*1024};
 const imageMetadata=image=>Object.fromEntries(['id','name','mime','bytes','width','height','sha256'].map(key=>[key,image[key]]));
 function formError(message){$('form-error').textContent=systemMessage(message);$('form-error').classList.remove('hidden');}
@@ -69,6 +71,7 @@ function render() {
   }
   $('setting-language').value=preferred;
   const tasks=snapshot.tasks||[];
+  tasksById = new Map(tasks.map(task => [task.id, task]));
   const menuError=snapshot.app?.menuError||null;
   if(menuError?.id!==lastMenuError?.id){
     const previous=lastMenuError;lastMenuError=menuError;
@@ -90,7 +93,8 @@ function render() {
   $('connection-led').classList.toggle('connected',Boolean(connection.connected));
   const quota=connection.quota||{};
   const fresh=isQuotaFresh(connection);
-  const updated=fresh?`${new Intl.DateTimeFormat(currentLanguage(),{timeZone:zone(),hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(quota.readAt)} ${currentLanguage()==='en'?'updated':'更新'}`:quota.error?tr('额度同步失败'):tr('等待额度同步');
+  renderedQuotaFresh = fresh;
+  const updated=fresh?`${formatAt(quota.readAt,{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})} ${currentLanguage()==='en'?'updated':'更新'}`:quota.error?tr('额度同步失败'):tr('等待额度同步');
   $('connection-subtitle').textContent=connection.connected?`${connection.plan||'Codex'} · ${quota.refreshing?tr('同步中'):updated}`:systemMessage(connection.message)||tr('查看连接与设置');
   for(const [key,id] of [['primary','quota-primary'],['secondary','quota-secondary']]) {
     const bucket=quota[key]; const remaining=fresh&&Number.isFinite(bucket?.usedPercent)?Math.max(0,100-bucket.usedPercent):null;
@@ -149,7 +153,7 @@ function renderTasks() {
       button.addEventListener('click',act(async()=>{const latest=snapshot.tasks.find(item=>item.id===task.id);if(!latest)throw new Error(tr('这项任务已经移除。'));if(!await confirmAction({title:tr('确认已送达？'),subject:latest.title,description:tr('请确认对应聊天中已收到这条消息。确认后不会重发，任务将停止。'),button:tr('确认已送达')}))return;await call('taskAction',{id:task.id,action:'confirmDelivered',intentId});await refresh();}));info.append(button);
     }
     row.append(info);
-    const due=task.nextAttemptAt??task.scheduledAt;const time=element('div','task-time');time.append(element('strong','',formatDate(due,zone(),true)));time.append(element('span','',new Intl.DateTimeFormat(currentLanguage(),{timeZone:zone(),year:'numeric',month:'numeric',day:'numeric'}).format(due)));
+    const due=task.nextAttemptAt??task.scheduledAt;const time=element('div','task-time');time.append(element('strong','',formatDate(due,zone(),true)));time.append(element('span','',formatAt(due,{year:'numeric',month:'numeric',day:'numeric'})));
     const countdown=element('span','task-countdown');countdown.dataset.countdownTask=task.id;time.append(countdown);row.append(time);
     row.append(element('span',`task-state ${task.state==='needs_attention'?'attention':task.state}`,taskStatusLabel(task)));
     const actions=element('div','task-actions');
@@ -175,7 +179,7 @@ function renderQuotaTiming(){
   for(const [key,id]of [['primary','quota-primary'],['secondary','quota-secondary']]){
     const info=quotaResetInfo(snapshot.connection,key,now);
     const bucket=snapshot.connection?.quota?.[key];
-    const reset=info.status==='countdown'?new Intl.DateTimeFormat(currentLanguage(),{timeZone:zone(),...(bucket?.windowDurationMins>=1440?{month:'numeric',day:'numeric'}:{}),hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(info.resetAt):'';
+    const reset=info.status==='countdown'?formatAt(info.resetAt,{...(bucket?.windowDurationMins>=1440?{month:'numeric',day:'numeric'}:{}),hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}):'';
     $(id+'-reset').textContent=info.status==='unknown'?(isQuotaFresh(snapshot.connection,now)&&!bucket?tr('未提供额度信息'):tr('等待同步')):info.status==='checking'?tr('等待官方更新'):(currentLanguage()==='en'?`Resets ${reset}`:`${reset} 刷新`);
     $(id+'-countdown').textContent=info.status==='countdown'?formatQuotaCountdown(info.remainingMs):'';
   }
@@ -186,7 +190,7 @@ function renderQuotaTiming(){
 function renderTick(){
   renderCountdown();renderQuotaTiming();
   for(const label of document.querySelectorAll('[data-countdown-task]')){
-    const task=snapshot.tasks.find(item=>item.id===label.dataset.countdownTask),next=task?upcoming([task]):null;
+    const task=tasksById.get(label.dataset.countdownTask),next=task?upcoming([task]):null;
     label.textContent=!snapshot.settings.pausedAll&&next?.due!==null&&next?.due!==undefined?(next.due>Date.now()?`${formatDuration(next.due-Date.now())}${currentLanguage()==='en'?' left':' 后'}`:tr('核对中')):'';
   }
 }
@@ -343,7 +347,22 @@ $('clear-logs').addEventListener('click',async()=>{
     toast(outcome);
   }finally{clearingLogs=false;renderLogs();}
 });
-window.timer.onState(value=>{snapshot=value;render();});
-setInterval(renderTick,1000);
+const unsubscribe = window.timer.onState(value=>{snapshot=value;if(!document.hidden)render();});
+function syncTicks() {
+  clearInterval(tickTimer);
+  if (document.hidden) return;
+  render();
+  tickTimer = setInterval(() => {
+    if (renderedQuotaFresh === isQuotaFresh(snapshot.connection)) renderTick();
+    else render();
+  }, 1000);
+}
+document.addEventListener('visibilitychange', syncTicks);
+window.addEventListener('pagehide', () => {
+  clearInterval(tickTimer);
+  document.removeEventListener('visibilitychange', syncTicks);
+  if (typeof unsubscribe === 'function') unsubscribe();
+}, {once:true});
+syncTicks();
 refresh().catch(error=>toast(error.message,true));
 function applyGlass(value){const tint=1-value/100;document.documentElement.style.setProperty('--window-tint',String(tint));document.documentElement.style.setProperty('--panel-tint',String(tint+.16));document.documentElement.style.setProperty('--sidebar-tint',String(tint+.08));document.documentElement.style.setProperty('--dialog-tint',String(Math.min(.97,tint+.43)));$('glass-value').value=`${value}%`;}

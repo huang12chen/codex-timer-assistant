@@ -58,7 +58,7 @@ Electron and development dependency license files are included in their respecti
 
 Source: https://github.com/samasante/liquid-glass/tree/950bef3966eba5077b1e38895f3c1bb2dae2a9d9
 
-The displacement-map algorithm is vendored in vendor/samasante-displacement.ts and compiled by stripping types to ui/liquid-optics.mjs. ui/liquid.mjs adapts the material SVG pipeline for the existing DOM application, with bounded geometry-triggered maps. React and WebGL rendering are not bundled.
+Earlier releases included this displacement-map implementation. The current desktop renderer uses the native transparency and lighting already present in the Windows application. This notice also covers redistribution of earlier releases.
 
 MIT License
 

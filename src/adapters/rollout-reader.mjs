@@ -62,6 +62,11 @@ function projection(entry) {
   };
 }
 
+function replaceRecords(entry, records = []) {
+  entry.records = records;
+  entry.recordBytes = Buffer.byteLength(JSON.stringify(records));
+}
+
 function keepRecord(entry,record,threadId){
   if(!entry.identified){
     if(record?.type!=='session_meta'||String(record.payload?.id).toLowerCase()!==threadId)throw new AdapterError('聊天记录标识与目标聊天不一致，已拒绝读取','INVALID_TARGET');
@@ -78,9 +83,9 @@ function keepRecord(entry,record,threadId){
     return;
   }
   if(record?.type==='event_msg'&&['task_started','turn_started'].includes(type)){
-    entry.records=[];entry.pending.clear();entry.turnId=p.turn_id||p.turnId||null;
+    replaceRecords(entry);entry.pending.clear();entry.turnId=p.turn_id||p.turnId||null;
   }else if(record?.type==='turn_context'&&p.turn_id&&entry.turnId!==p.turn_id){
-    entry.records=[];entry.pending.clear();entry.turnId=p.turn_id;
+    replaceRecords(entry);entry.pending.clear();entry.turnId=p.turn_id;
   }
   const lifecycle=record?.type==='event_msg'&&(['task_started','turn_started','task_complete','turn_complete','turn_aborted','task_aborted','turn_failed','error'].includes(type)||/approval_request|request_approval/u.test(type||''));
   const call=record?.type==='response_item'&&type==='function_call'&&['request_user_input','update_goal'].includes(String(p.name||'').split(/[.:/]/u).at(-1));
@@ -91,12 +96,14 @@ function keepRecord(entry,record,threadId){
   if(call)entry.pending.add(p.call_id);
   if(output)entry.pending.delete(p.call_id);
   if(record.type==='turn_context'){
-    entry.records=entry.records.filter(r=>r.type!=='turn_context');
+    replaceRecords(entry,entry.records.filter(r=>r.type!=='turn_context'));
     record={type:'turn_context',payload:{turn_id:p.turn_id}};
   }
-  if(final)entry.records=entry.records.filter(r=>!(r.type==='response_item'&&r.payload?.type==='message'));
+  if(final)replaceRecords(entry,entry.records.filter(r=>!(r.type==='response_item'&&r.payload?.type==='message')));
+  // The serialized array grows by exactly one record and (if nonempty) a comma.
+  entry.recordBytes += Buffer.byteLength(JSON.stringify(record)) + Number(entry.records.length > 0);
   entry.records.push(record);
-  if(entry.records.length>2000||entry.pending.size>500||Buffer.byteLength(JSON.stringify(entry.records))>4*1024*1024)throw fail('当前回合状态事件超过安全读取上限，等待本人核实');
+  if(entry.records.length>2000||entry.pending.size>500||entry.recordBytes>4*1024*1024)throw fail('当前回合状态事件超过安全读取上限，等待本人核实');
 }
 
 async function feed(entry,chunk,threadId){
@@ -150,7 +157,7 @@ export function createRolloutReader({roots,maxBytesPerRead=64*1024*1024,chunkByt
         let valid=!verify&&entry&&entry.ino===info.ino&&entry.dev===info.dev&&entry.birth===info.birthtimeMs&&info.size>=entry.offset&&!(info.size===entry.size&&info.mtimeMs!==entry.mtime);
         if(valid&&entry.head?.length){const head=Buffer.alloc(entry.head.length);const r=await handle.read(head,0,head.length,0);valid=r.bytesRead===head.length&&head.equals(entry.head);}
         if(valid&&entry.anchor?.length){const anchor=Buffer.alloc(entry.anchor.length);const r=await handle.read(anchor,0,anchor.length,entry.offset-anchor.length);valid=r.bytesRead===anchor.length&&anchor.equals(entry.anchor);}
-        if(!valid){entry?.parser?.destroy();entry={ino:info.ino,dev:info.dev,birth:info.birthtimeMs,offset:0,records:[],clientMessageIds:new Set(),pending:new Set(),parts:[],lineBytes:0,started:false,identified:false,turnId:null};entries.delete(key);}
+        if(!valid){entry?.parser?.destroy();entry={ino:info.ino,dev:info.dev,birth:info.birthtimeMs,offset:0,records:[],recordBytes:2,clientMessageIds:new Set(),pending:new Set(),parts:[],lineBytes:0,identified:false,turnId:null};entries.delete(key);}
         // Anchors accelerate observation; they cannot prove the entire prefix
         // was unchanged. Before sending or accepting goal completion, rebuild
         // state from the full file instead of trusting cached authorization.

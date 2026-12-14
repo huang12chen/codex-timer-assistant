@@ -8,7 +8,7 @@
 
 ## 下载
 
-安装并登录 Codex 桌面应用，然后从 [Releases](https://github.com/huang12chen/codex-timer-assistant/releases) 下载 Windows x64 压缩包，解压并运行程序。在「连接与设置」检查连接和时区；如未找到 Codex，可在连接详情中选择本机 `codex.exe`。
+安装并登录 Codex 桌面应用，然后从 [Releases](https://github.com/huang12chen/codex-timer-assistant/releases) 下载 Windows x64 压缩包。完整解压一次，以后直接打开解压目录内的 `Codex定时助手.exe`。在「连接与设置」检查连接和时区。如未找到 Codex，可在连接详情中选择本机 `codex.exe`。
 
 ## 怎么使用
 
